@@ -16,7 +16,7 @@ router = APIRouter(
 )
 
 @router.post("/", response_model=SummaryResponse, status_code=status.HTTP_201_CREATED)
-@limiter.limit("5/minute")
+@limiter.limit("5/minute;30/hour;100/day")
 async def text_summary(request: Request,
                        summary: SummaryCreate,
                        session: Annotated[Session, Depends(get_session)],

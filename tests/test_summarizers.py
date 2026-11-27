@@ -6,10 +6,11 @@ from sqlmodel import Session, select
 from app.security import get_current_user
 from app.main import app
 from app.models.summary import Summary
+from datetime import datetime, timezone, timedelta
 from types import SimpleNamespace
 from app.services.summarizer import SummarizerServiceError
 
-limiter.enabled = False
+#limiter.enabled = False
 
 class TestSummarizeText:
     def _override_user(self, session: Session) -> Users:
@@ -403,6 +404,43 @@ class TestSummaryRateLimit:
             app.dependency_overrides.pop(get_current_user, None)
             self._reset_limiter()
 
+    def test_hourly_window_blocks_after_thirty_requests_across_minutes(self, client: TestClient, session: Session):
+        self._reset_limiter()
+        user = self._create_user(session, "test_user", "testuser@example.com")
+        app.dependency_overrides[get_current_user] = lambda: user
+
+        payload = {
+            "title": "Hourly Cap Test",
+            "text": "Testing sustained hourly quota across multiple minute buckets.",
+            "style": "brief",
+        }
+
+        fake_llm = SimpleNamespace(
+            title="Quick Summary",
+            summary="Concise summary output.",
+        )
+
+        base_time = datetime(2026, 11, 26, 14, 0, 0, tzinfo=timezone.utc)
+        now_holder = {"current": base_time}
+
+        try:
+           with (
+              patch("limits.storage.memory.time.time", side_effect=lambda: now_holder["current"].timestamp()),
+              patch("app.router.summarize.summarize_text", new=AsyncMock(return_value=fake_llm)),
+           ):
+            # 6 minute windows * 5 requests = 30 requests within the same hour
+            for minute_offset in range(6):
+                now_holder["current"] = base_time + timedelta(minutes=minute_offset)
+                for _ in range(5):
+                    res = client.post("/summarize/", json=payload)
+                    assert res.status_code in (200, 201), res.text
+
+            # Move to minute 6 (still inside the same hour): minute window resets, hourly stays full
+            now_holder["current"] = base_time + timedelta(minutes=6)
+            blocked = client.post("/summarize/", json=payload)
+            assert blocked.status_code == 429
+        finally:
+            app.dependency_overrides.pop(get_current_user, None)
 
 
 
